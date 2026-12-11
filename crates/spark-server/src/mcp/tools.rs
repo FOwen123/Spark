@@ -104,7 +104,7 @@ pub fn catalog() -> Vec<Value> {
         tool(
             "get_basic_info",
             Read,
-            "File name, pages, the viewed page's artboards with sizes and positions, node count, fonts in use, tokens and the file's style guide. Call this first, and follow the style guide.",
+            "File name, pages, the viewed page's artboards with sizes and positions, node count, fonts in use, tokens, keyframes and the file's style guide. Call this first, and follow the style guide.",
             json!({"fileId": file(), "pageId": page()}),
             &[],
         ),
@@ -160,8 +160,15 @@ pub fn catalog() -> Vec<Value> {
         tool(
             "get_screenshot",
             Read,
-            "A PNG of a layer as it renders on the canvas. Use scale 2 for detail. Needs the Spark window open.",
-            json!({"fileId": file(), "nodeId": {"type": "string"}, "scale": {"type": "number", "enum": [1, 2], "default": 1}}),
+            "A PNG of a layer as it renders on the canvas. Use scale 2 for detail. Pass time (ms) to capture animations at a timestamp, or omit it for the rest state. Needs the Spark window open.",
+            json!({"fileId": file(), "nodeId": {"type": "string"}, "scale": {"type": "number", "enum": [1, 2], "default": 1}, "time": {"type": "number", "minimum": 0, "description": "Animation timestamp in milliseconds. Omit for the rest state."}}),
+            &["nodeId"],
+        ),
+        tool(
+            "get_embed_status",
+            Read,
+            "Load state, external script sources, and runtime errors reported by a sandboxed embed layer in the connected Spark window.",
+            json!({"fileId": file(), "nodeId": {"type": "string", "description": "Embed layer id."}}),
             &["nodeId"],
         ),
         tool(
@@ -189,9 +196,16 @@ pub fn catalog() -> Vec<Value> {
         tool(
             "write_html",
             Write,
-            "Turn HTML with inline styles into layers. mode insert-children appends inside targetNodeId (a layer or page); replace swaps targetNodeId for the new layers. Supports layer-name, <spark-clone node-id>, data: and http(s) images, spark-asset:// paths in granted folders and spark-gen:// image requests. Write one visual group per call.",
+            "Turn HTML with inline styles into layers. mode insert-children appends inside targetNodeId (a layer or page); replace swaps targetNodeId for the new layers. Supports layer-name, <spark-clone node-id>, <style>@keyframes…</style>, <spark-embed>, data: and http(s) images, spark-asset:// paths in granted folders and spark-gen:// image requests. Write one visual group per call.",
             json!({"fileId": file(), "targetNodeId": {"type": "string"}, "html": {"type": "string"}, "mode": {"type": "string", "enum": ["insert-children", "replace"], "default": "insert-children"}}),
             &["targetNodeId", "html"],
+        ),
+        tool(
+            "set_keyframes",
+            Write,
+            "Create, update or remove a document-level CSS @keyframes definition without inserting layers. Pass a stops+declarations body for css, or null to remove it.",
+            json!({"fileId": file(), "name": {"type": "string", "description": "CSS identifier for the keyframes."}, "css": {"type": ["string", "null"], "description": "Keyframe stops and declarations (e.g. `from { opacity: 0; } to { opacity: 1; }`), or null to remove."}}),
+            &["name", "css"],
         ),
         tool(
             "update_styles",
@@ -283,8 +297,8 @@ pub fn catalog() -> Vec<Value> {
         tool(
             "export",
             Write,
-            "Export layers as image or document files (png, jpg, webp, svg, pdf). Give per-layer settings, or \"nodes-with-exports-only\" to use the export presets saved on layers. Files go to the user's Downloads folder (or dir) without overwriting; returns their paths.",
-            json!({"fileId": file(), "pageId": page(), "nodes": {"anyOf": [{"const": "nodes-with-exports-only"}, {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "object", "properties": {"format": {"type": "string", "enum": ["png", "jpg", "webp", "svg", "pdf"]}, "scale": {"type": "string", "pattern": "^\\d+(\\.\\d+)?[xwh]?$", "default": "1x"}}, "required": ["format"], "additionalProperties": false}}}]}, "dir": {"type": "string", "description": "Folder to write to. Defaults to Downloads."}}),
+            "Export layers as image or document files (png, jpg, webp, svg, pdf). Give per-layer settings, or \"nodes-with-exports-only\" to use the export presets saved on layers. Pass time (ms) for animated raster exports, or omit for rest state. Files go to the user's Downloads folder (or dir) without overwriting; returns their paths.",
+            json!({"fileId": file(), "pageId": page(), "nodes": {"anyOf": [{"const": "nodes-with-exports-only"}, {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "object", "properties": {"format": {"type": "string", "enum": ["png", "jpg", "webp", "svg", "pdf"]}, "scale": {"type": "string", "pattern": "^\\d+(\\.\\d+)?[xwh]?$", "default": "1x"}}, "required": ["format"], "additionalProperties": false}}}]}, "dir": {"type": "string", "description": "Folder to write to. Defaults to Downloads."}, "time": {"type": "number", "minimum": 0, "description": "Animation timestamp in milliseconds for raster exports. Omit for the rest state."}}),
             &["nodes"],
         ),
         tool(
@@ -311,8 +325,8 @@ pub fn catalog() -> Vec<Value> {
         tool(
             "get_guide",
             Read,
-            "Read a Spark guide: spark-mcp-instructions (read first), image-generation, or mobile-status-bar.",
-            json!({"topic": {"type": "string", "enum": ["spark-mcp-instructions", "image-generation", "mobile-status-bar"]}}),
+            "Read a Spark guide: spark-mcp-instructions (read first), image-generation, mobile-status-bar, or animation.",
+            json!({"topic": {"type": "string", "enum": ["spark-mcp-instructions", "image-generation", "mobile-status-bar", "animation"]}}),
             &["topic"],
         ),
         tool(
@@ -330,6 +344,7 @@ pub fn guide(topic: &str) -> Option<&'static str> {
         "spark-mcp-instructions" => Some(include_str!("../../../../docs/guides/spark-mcp-instructions.md")),
         "image-generation" => Some(include_str!("../../../../docs/guides/image-generation.md")),
         "mobile-status-bar" => Some(include_str!("../../../../docs/guides/mobile-status-bar.md")),
+        "animation" => Some(include_str!("../../../../docs/guides/animation.md")),
         _ => None,
     }
 }

@@ -1,10 +1,14 @@
-import { createContext, memo, useCallback, useContext, useLayoutEffect, useRef } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type DocStore, useDetail, useKids, useNode } from "../lib/doc";
+import { embedRegistry, hashString } from "../lib/embed";
 import { safeAttrs, safeTag } from "../lib/svg";
-import type { ImageStatus } from "../lib/types";
+import type { ImageStatus, NodeView } from "../lib/types";
 
 /** On the canvas, far-away or tiny artboards render as empty shells (level of detail). */
 export const LevelOfDetail = createContext(false);
+
+/** True inside offscreen render/measure hosts, where embed iframes are captured separately. */
+export const OffscreenEmbed = createContext(false);
 
 /** Rendered elements by node id, used for measuring and hit-testing. */
 export const ElementRegistry = createContext<Map<string, HTMLElement | SVGElement>>(new Map());
@@ -29,11 +33,58 @@ function imageState(status: ImageStatus | undefined) {
   return status === "error" ? "Image failed" : status === "pending" ? "Waiting for an image" : "Generating image…";
 }
 
+function EmbedFrame({
+  store,
+  node,
+  nodeRef,
+  style,
+}: {
+  store: DocStore;
+  node: NodeView;
+  nodeRef: (e: HTMLElement | SVGElement | null) => void;
+  style: React.CSSProperties;
+}) {
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const [reload, setReload] = useState<{ n: number; paused: boolean }>({
+    n: 0,
+    paused: false,
+  });
+  const hash = hashString(node.html ?? "");
+  const src = `/embed/${encodeURIComponent(store.file.id)}/${encodeURIComponent(node.id)}?h=${hash}&r=${reload.n}${reload.paused ? "&paused=1" : ""}`;
+
+  useEffect(() => {
+    const iframe = iframeRef.current;
+    if (!iframe) return;
+    return embedRegistry.register(store.file.id, node.id, iframe, (paused) => {
+      setReload((prev) => ({ n: prev.n + 1, paused }));
+    });
+  }, [store.file.id, node.id]);
+
+  return (
+    <div ref={nodeRef} data-node={node.id} data-kind="embed" style={style}>
+      <iframe
+        ref={iframeRef}
+        title={node.name}
+        sandbox="allow-scripts"
+        src={src}
+        style={{
+          width: "100%",
+          height: "100%",
+          border: 0,
+          display: "block",
+          pointerEvents: "none",
+        }}
+      />
+    </div>
+  );
+}
+
 export const NodeEl = memo(function NodeEl({ store, id }: { store: DocStore; id: string }) {
   const n = useNode(store, id);
   const kids = useKids(store, id);
   const reg = useContext(ElementRegistry);
   const lod = useContext(LevelOfDetail);
+  const offscreen = useContext(OffscreenEmbed);
   const board = !!n?.parent.startsWith("p-");
   const detail = useDetail(store, id);
   const shell = lod && board && !detail;
@@ -69,6 +120,10 @@ export const NodeEl = memo(function NodeEl({ store, id }: { store: DocStore; id:
   if (n.kind === "svg") {
     // biome-ignore lint/security/noDangerouslySetInnerHtml: vector markup is built above with escaped attribute values
     return <svg ref={ref} data-node={id} data-kind="svg" style={style} dangerouslySetInnerHTML={{ __html: vectorMarkup(store, kids) }} />;
+  }
+  if (n.kind === "embed") {
+    if (offscreen) return <div ref={ref} data-node={id} data-kind="embed" style={style} />;
+    return <EmbedFrame store={store} node={n} nodeRef={ref} style={style} />;
   }
   const pending = n.image && n.image.status !== "ready";
   return (

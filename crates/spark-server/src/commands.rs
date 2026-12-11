@@ -150,6 +150,10 @@ pub fn new_node(open: &mut OpenDoc, kind: NodeKind, parent: Parent, x: f64, y: f
                 s.overflow = Some("clip".into());
             }
         }
+        NodeKind::Embed => {
+            s.width = size(w.max(1.0));
+            s.height = size(h.max(1.0));
+        }
         NodeKind::Svg | NodeKind::Vector => {}
     }
     node

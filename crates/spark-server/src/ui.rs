@@ -191,7 +191,9 @@ fn handle(hub: &Arc<Hub>, client: ClientId, tx: &Tx, msg: Value) {
                         paths.push(crate::export::save(&dir, &name, "pdf", &bytes)?);
                     } else {
                         for id in ids {
-                            paths.extend(crate::export::export_presets(Some(&hub), &doc, id, &presets, &dir).await?);
+                            paths.extend(
+                                crate::export::export_presets(Some(&hub), &doc, id, &presets, &dir, None).await?,
+                            );
                         }
                     }
                     Ok::<_, String>(json!({"paths": paths}))

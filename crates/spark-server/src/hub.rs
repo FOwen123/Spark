@@ -502,10 +502,20 @@ impl Hub {
     // ---- rendering ---------------------------------------------------------------------------
 
     /// Asks a connected UI to rasterize a node to PNG. Prefers a window viewing the file.
-    pub async fn render(&self, file: &str, node: NodeId, scale: f64) -> Result<Vec<u8>, String> {
+    /// `time` is an optional animation timestamp in ms (`None` = rest state).
+    pub async fn render(&self, file: &str, node: NodeId, scale: f64, time: Option<f64>) -> Result<Vec<u8>, String> {
         use base64::Engine;
-        let data = self.ask_ui(file, json!({"t": "render", "file": file, "node": node, "scale": scale})).await?;
+        let mut req = json!({"t": "render", "file": file, "node": node, "scale": scale});
+        if let Some(t) = time {
+            req["time"] = json!(t);
+        }
+        let data = self.ask_ui(file, req).await?;
         base64::engine::general_purpose::STANDARD.decode(data.as_str().unwrap_or_default()).map_err(|e| e.to_string())
+    }
+
+    /// Asks a connected UI for the load state, script sources and errors of a live embed layer.
+    pub async fn embed_status(&self, file: &str, node: NodeId) -> Result<Value, String> {
+        self.ask_ui(file, json!({"t": "embedStatus", "file": file, "node": node})).await
     }
 
     /// Asks a connected UI to lay out an artboard off screen. Returns each layer's box as

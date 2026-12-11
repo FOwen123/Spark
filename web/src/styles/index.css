@@ -47,6 +47,13 @@
   --radius-control: 6px;
   --radius-popover: 8px;
   --shadow-popover: var(--spark-shadow-popover);
+  /* Designs' @keyframes share the page, so Spark's own use the reserved spark- prefix. */
+  --animate-pulse: spark-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  @keyframes spark-pulse {
+    50% {
+      opacity: 0.5;
+    }
+  }
 }
 
 @layer base {

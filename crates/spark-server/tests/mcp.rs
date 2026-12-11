@@ -464,3 +464,58 @@ async fn stale_or_locked_targets_are_errors_not_a_stuck_file() {
     send(json!({"t": "do", "file": id, "cmd": {"type": "resizeEnd"}})).await;
     s.tool_json("get_basic_info", json!({"fileId": id})).await;
 }
+
+#[tokio::test]
+async fn keyframes_guide_and_embed_endpoint_work_end_to_end() {
+    let s = TestServer::start().await;
+    let file = s.tool_json("create_file", json!({"name": "Motion"})).await;
+    let id = file["fileId"].as_str().unwrap().to_string();
+    let info = s.tool_json("get_basic_info", json!({"fileId": id})).await;
+    let board = info["artboards"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(info["keyframes"], json!([]));
+
+    // Animation guide is served via get_guide.
+    let (err, guide) = s.tool("get_guide", json!({"topic": "animation"})).await;
+    assert!(!err);
+    assert!(guide[0]["text"].as_str().unwrap().contains("spark-embed"));
+
+    // set_keyframes creates, reports layout hints, updates, and removes.
+    let set = s
+        .tool_json(
+            "set_keyframes",
+            json!({"fileId": id, "name": "grow", "css": "from { width: 100px; } to { width: 200px; }"}),
+        )
+        .await;
+    assert_eq!(set["action"], "created");
+    assert!(set["notes"][0].as_str().unwrap().contains("transform"));
+    let info = s.tool_json("get_basic_info", json!({"fileId": id})).await;
+    assert_eq!(info["keyframes"], json!(["grow"]));
+
+    let removed = s.tool_json("set_keyframes", json!({"fileId": id, "name": "grow", "css": null})).await;
+    assert_eq!(removed["action"], "removed");
+    let info = s.tool_json("get_basic_info", json!({"fileId": id})).await;
+    assert_eq!(info["keyframes"], json!([]));
+
+    // write_html imports @keyframes and <spark-embed>.
+    let wrote = s
+        .tool_json(
+            "write_html",
+            json!({
+                "fileId": id,
+                "targetNodeId": board,
+                "html": "<style>@keyframes fade { from { opacity: 0; } to { opacity: 1; } }</style><spark-embed layer-name=\"Demo\" style=\"width:200px;height:100px\"><div id=\"hi\">ok</div><script>window.x=1;</script></spark-embed>"
+            }),
+        )
+        .await;
+    let embed_id = wrote["created"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(wrote["created"][0]["component"], "Embed");
+    let info = s.tool_json("get_basic_info", json!({"fileId": id})).await;
+    assert_eq!(info["keyframes"], json!(["fade"]));
+
+    // /embed/{file}/{node} serves sandboxed CSP and blocks cross-site requests.
+    let (status, body) = s.http("GET", &format!("/embed/{id}/{embed_id}"), &[], "").await;
+    assert_eq!(status, 200);
+    assert!(body.contains("Content-Security-Policy") && body.contains("<script>window.x=1;</script>"), "{body}");
+    let (status, _) = s.http("GET", &format!("/embed/{id}/{embed_id}"), &[("Sec-Fetch-Site", "cross-site")], "").await;
+    assert_eq!(status, 403);
+}
