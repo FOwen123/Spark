@@ -369,6 +369,24 @@ impl Gen<'_> {
             out.push_str("</svg></g>");
             return;
         }
+        if n.kind == NodeKind::Embed {
+            let shape = self.shape(&r, s);
+            self.shadows(out, &r, s);
+            let _ =
+                write!(out, r##"{shape} fill="#f2f2f2" stroke="#b3b3b3" stroke-width="1" stroke-dasharray="4 3"/>"##);
+            let clip = self.id("c");
+            let _ = write!(self.defs, r#"<clipPath id="{clip}">{shape}/></clipPath>"#);
+            let _ = write!(
+                out,
+                r##"<text clip-path="url(#{clip})" x="{}" y="{}" font-family="Geist, sans-serif" font-size="12" fill="#666666" text-anchor="middle" dominant-baseline="central">{}</text>"##,
+                num(r.x + r.w / 2.0),
+                num(r.y + r.h / 2.0),
+                esc(&n.name)
+            );
+            self.border(out, &r, s);
+            out.push_str("</g>");
+            return;
+        }
         let shape = self.shape(&r, s);
         self.shadows(out, &r, s);
         self.fills(out, &r, s, &shape);
@@ -611,5 +629,29 @@ mod tests {
         assert!(node_svg(&doc, inner, &o).unwrap().contains(r##"fill="#0a0a0a""##), "theme comes from the ancestor");
         doc.apply(Op::Set { id: root, prop: "theme".into(), value: serde_json::Value::Null }).unwrap();
         assert!(node_svg(&doc, inner, &o).unwrap().contains(r##"fill="#ffffff""##));
+    }
+
+    #[test]
+    fn embed_exports_as_neutral_placeholder_box() {
+        let mut doc = Document::new("EmbSvg");
+        let page = doc.pages[0].id;
+        let imp = import(
+            &mut doc,
+            r#"<spark-embed layer-name="Spinner" style="width:200px;height:120px"><script>1</script></spark-embed>"#,
+            Parent::Page(page),
+            None,
+            &mut |_| ImageSrc::Failed(String::new()),
+        );
+        for op in imp.ops {
+            doc.apply(op).unwrap();
+        }
+        let root = imp.roots[0];
+        doc.set_measured(root, Rect { x: 0.0, y: 0.0, w: 200.0, h: 120.0 });
+        let measure = |_: &str, _: &TextStyle| 0.0;
+        let svg = node_svg(&doc, root, &SvgOpts { measure: &measure, asset: &|_| None }).unwrap();
+        assert!(
+            svg.contains(r##"fill="#f2f2f2""##) && svg.contains("stroke-dasharray") && svg.contains("Spinner"),
+            "{svg}"
+        );
     }
 }

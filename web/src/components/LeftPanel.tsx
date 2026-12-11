@@ -7,6 +7,7 @@ import {
   ChartLine,
   ChartPie,
   CircleQuestionMark,
+  Code2,
   Eye,
   EyeOff,
   File,
@@ -48,6 +49,7 @@ import { TokensView } from "./inspector/Tokens";
 export function KindIcon({ n }: { n: NodeView }) {
   const props = { size: 14, strokeWidth: 1.5, className: "shrink-0 opacity-60" };
   if (n.kind === "text") return <Type {...props} />;
+  if (n.kind === "embed") return <Code2 {...props} />;
   if (n.kind === "svg" || n.kind === "vector") return <Shapes {...props} />;
   if (n.style.fills?.some((f) => f.type === "image") || n.image) return <Image {...props} />;
   if (n.kind === "rect") return <Square {...props} />;

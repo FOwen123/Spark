@@ -162,6 +162,9 @@ test("the node menu: select layer, copy as, copy link, open image", async ({ pag
     const types = await page.evaluate(async () => (await navigator.clipboard.read()).flatMap((i) => i.types));
     expect(types).toContain("image/png");
 
+    // Let the menu's "Copied PNG" toast clear first (it lasts 5 s); otherwise this check passes before the shortcut's
+    // copy finishes, and its late toast overwrites the next one.
+    await expect(page.getByTestId("toast")).toBeHidden({ timeout: 8000 });
     await page.keyboard.press("ControlOrMeta+Shift+c");
     await expect(page.getByTestId("toast")).toHaveText("Copied PNG");
 

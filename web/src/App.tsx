@@ -7,8 +7,8 @@ import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { AppToast } from "./components/Toast";
 import { sessionToken } from "./lib/auth";
 import { Conn } from "./lib/conn";
-import { DocStore } from "./lib/doc";
-import { pendingReveal } from "./lib/doc";
+import { DocStore, pendingReveal } from "./lib/doc";
+import { embedRegistry } from "./lib/embed";
 import { commandFor } from "./lib/keymap";
 import { measureBoard, renderToPng } from "./lib/render";
 import type { Agent, FileInfo, Patch, Snapshot } from "./lib/types";
@@ -199,10 +199,17 @@ export function App() {
             target = snap ? new DocStore(conn, snap) : undefined;
           }
           if (!target) throw new Error("could not open the file to render it");
-          return m.measure ? measureBoard(target, m.node as string) : renderToPng(target, m.node as string, Number(m.scale) || 1);
+          const time = typeof m.time === "number" ? m.time : undefined;
+          return m.measure ? measureBoard(target, m.node as string) : renderToPng(target, m.node as string, Number(m.scale) || 1, time);
         })()
           .then((data) => conn.send({ t: "rendered", callId: call, ok: true, data }))
           .catch((e: Error) => conn.send({ t: "rendered", callId: call, ok: false, error: e.message }));
+      }
+      if (m.t === "embedStatus") {
+        const status = embedRegistry.getStatus(m.file as string, m.node as string);
+        // A file that isn't open here gets a fresh store when it opens, so its embeds will wait.
+        const waitingForPlay = stores.get(m.file as string)?.embedBlocked(m.node as string) ?? true;
+        conn.send({ t: "rendered", callId: m.callId, ok: true, data: { ...status, waitingForPlay } });
       }
     });
     const offStatus = conn.onStatus((status) => {

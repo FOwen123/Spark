@@ -11,6 +11,7 @@ export class DocStore {
   file: FileInfo;
   pages: Page[] = [];
   tokens: Token[] = [];
+  keyframes: Record<string, string> = {};
   guide = "";
   page = "";
   selection: string[] = [];
@@ -33,6 +34,11 @@ export class DocStore {
   rectsVersion = 0;
   /** Ids touched by the last update, for incremental measuring. */
   touched = new Set<string>();
+  /** The HTML of the embed layers that came with the file. Those embeds, and copies of them, wait for
+   *  the user's first Play in this session: files can come from anyone, and in WebKit an embed's
+   *  script can stall the whole window. */
+  embedsFromFile = new Set<string>();
+  embedsAllowed = false;
 
   constructor(
     public conn: Conn,
@@ -40,12 +46,26 @@ export class DocStore {
   ) {
     this.file = snap.file;
     this.applySnapshot(snap);
+    for (const n of this.nodes.values()) if (n.kind === "embed") this.embedsFromFile.add(n.html ?? "");
+  }
+
+  embedBlocked(id: string): boolean {
+    const n = this.nodes.get(id);
+    return !this.embedsAllowed && n?.kind === "embed" && this.embedsFromFile.has(n.html ?? "");
+  }
+
+  /** The user pressed Play: embeds that came with the file may run. */
+  allowEmbeds() {
+    if (this.embedsAllowed) return;
+    this.embedsAllowed = true;
+    this.emit();
   }
 
   applySnapshot(s: Snapshot) {
     this.file = s.file;
     this.pages = s.pages;
     this.tokens = s.tokens;
+    this.keyframes = s.keyframes ?? {};
     this.guide = s.guide;
     this.page = s.page ?? s.pages.find((p) => !p.divider)?.id ?? "";
     this.selection = s.selection;
@@ -128,6 +148,7 @@ export class DocStore {
     if (moved.length) this.emitRects();
     if (p.pages) this.pages = p.pages;
     if (p.tokens) this.tokens = p.tokens;
+    if (p.keyframes) this.keyframes = p.keyframes;
     if (p.guide !== undefined) this.guide = p.guide;
     if (p.name !== undefined) this.file = { ...this.file, name: p.name };
     if (p.page) this.page = p.page;
@@ -228,6 +249,8 @@ export class DocStore {
 
   /** Sends the canvas's measurement still waiting for its frame; set by the canvas. */
   flushMeasure?: () => void;
+  /** Live DOM element for an artboard on the canvas; set by the canvas for playback controls. */
+  boardElement?: (boardId: string) => HTMLElement | undefined;
 
   /** Sends an editing intent to the server. */
   do<T = unknown>(cmd: Record<string, unknown>): Promise<T> {
@@ -275,6 +298,19 @@ export function themeCss(file: string, tokens: Token[]): string {
 /** A file's design tokens as CSS custom properties, so `var(--token)` in layer styles resolves. */
 export function tokenVars(tokens: Token[]): Record<string, string> {
   return Object.fromEntries(tokens.map((t) => [t.name, t.value]));
+}
+
+const VALID_KF_NAME = /^(?!--)(?!-\d)(?!-$)[A-Za-z_-][A-Za-z0-9_-]*$/;
+
+/** Document-level `@keyframes` rules, re-checked defensively before reaching `<style>`. */
+export function keyframesCss(keyframes: Record<string, string>): string {
+  const rules: string[] = [];
+  for (const [name, body] of Object.entries(keyframes)) {
+    if (!VALID_KF_NAME.test(name)) continue;
+    if (/[<>@\\]/.test(body)) continue;
+    rules.push(`@keyframes ${name} {\n${body}\n}`);
+  }
+  return rules.join("\n");
 }
 
 export function useNode(store: DocStore, id: string): NodeView | undefined {

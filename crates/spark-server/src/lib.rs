@@ -5,6 +5,7 @@ pub mod commands;
 pub mod config;
 pub mod connect;
 pub mod edit;
+pub mod embed;
 pub mod export;
 pub mod fonts;
 pub mod generate;
@@ -45,6 +46,7 @@ pub use hub::Hub;
 pub struct AppState {
     pub hub: Arc<Hub>,
     pub port: u16,
+    pub web_dir: Option<PathBuf>,
 }
 
 pub struct ServerOptions {
@@ -93,20 +95,20 @@ async fn guard(State(app): State<AppState>, req: Request, next: Next) -> Respons
     {
         return (StatusCode::FORBIDDEN, "forbidden origin").into_response();
     }
-    // Font requests carry no token and can make Spark download, so only Spark's own pages may send
-    // them. Browsers label every request with where it came from; other clients send no label.
-    if req.uri().path().starts_with("/fonts/")
+    // Font and embed requests carry no token, so only Spark's own pages may send them.
+    // Browsers label every request with where it came from; other clients send no label.
+    if (req.uri().path().starts_with("/fonts/") || req.uri().path().starts_with("/embed/"))
         && headers.get("sec-fetch-site").is_some_and(|v| !matches!(v.as_bytes(), b"same-origin" | b"none"))
     {
         return (StatusCode::FORBIDDEN, "forbidden site").into_response();
     }
     let mut res = next.run(req).await;
     // Only Spark's own script files run in its pages, so markup inside a design (an SVG event
-    // attribute, say) can never act as the UI.
-    res.headers_mut().insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("script-src 'self'; object-src 'none'; base-uri 'none'"),
-    );
+    // attribute, say) can never act as the UI. Routes that set their own CSP (sandboxed embeds)
+    // keep theirs.
+    res.headers_mut()
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert(HeaderValue::from_static("script-src 'self'; object-src 'none'; base-uri 'none'"));
     // An updated app serves a new UI on the same port; without this the desktop webview keeps
     // running its cached copy of the old one.
     res.headers_mut().entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-cache"));
@@ -208,6 +210,7 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .route("/health", get(|| async { "ok" }))
         .route("/ui", any(ui_socket))
         .route("/assets/{hash}", get(asset))
+        .route("/embed/{file}/{node}", get(embed::frame))
         .route("/fonts/css", get(fonts::css))
         .route("/fonts/list", get(fonts::list))
         .route("/fonts/file/{*path}", get(fonts::file))
@@ -279,7 +282,7 @@ pub fn prepare(
                 flusher.prune_agents();
             }
         });
-        axum::serve(listener, router(AppState { hub: h, port }, web_dir)).await?;
+        axum::serve(listener, router(AppState { hub: h, port, web_dir: web_dir.clone() }, web_dir)).await?;
         Ok(())
     };
     Ok((hub, server))

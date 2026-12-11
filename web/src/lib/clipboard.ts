@@ -38,6 +38,7 @@ function html(store: DocStore, id: string, root: boolean): string {
     .replace(/url\("\/assets\//g, `url("${location.origin}/assets/`);
   const style = css ? ` style="${esc(css)}"` : "";
   if (n.kind === "text") return `<div${style}>${esc(n.text ?? "")}</div>`;
+  if (n.kind === "embed") return `<spark-embed${style}>${n.html ?? ""}</spark-embed>`;
   if (n.kind === "svg" || n.kind === "vector") {
     const tag = n.kind === "svg" ? "svg" : (n.tag ?? "g");
     const attrs = Object.entries(n.attrs ?? {})
