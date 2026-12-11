@@ -34,6 +34,11 @@ export class DocStore {
   rectsVersion = 0;
   /** Ids touched by the last update, for incremental measuring. */
   touched = new Set<string>();
+  /** The HTML of the embed layers that came with the file. Those embeds, and copies of them, wait for
+   *  the user's first Play in this session: files can come from anyone, and in WebKit an embed's
+   *  script can stall the whole window. */
+  embedsFromFile = new Set<string>();
+  embedsAllowed = false;
 
   constructor(
     public conn: Conn,
@@ -41,6 +46,19 @@ export class DocStore {
   ) {
     this.file = snap.file;
     this.applySnapshot(snap);
+    for (const n of this.nodes.values()) if (n.kind === "embed") this.embedsFromFile.add(n.html ?? "");
+  }
+
+  embedBlocked(id: string): boolean {
+    const n = this.nodes.get(id);
+    return !this.embedsAllowed && n?.kind === "embed" && this.embedsFromFile.has(n.html ?? "");
+  }
+
+  /** The user pressed Play: embeds that came with the file may run. */
+  allowEmbeds() {
+    if (this.embedsAllowed) return;
+    this.embedsAllowed = true;
+    this.emit();
   }
 
   applySnapshot(s: Snapshot) {

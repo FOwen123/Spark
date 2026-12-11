@@ -104,7 +104,7 @@ export function renderToPng(store: DocStore, nodeId: string, scale: number, time
       embedEls.map(async (embedEl) => {
         const embedId = embedEl.getAttribute("data-node");
         const er = embedEl.getBoundingClientRect();
-        if (!embedId || er.width < 1 || er.height < 1) return;
+        if (!embedId || store.embedBlocked(embedId) || er.width < 1 || er.height < 1) return;
         try {
           const dataUrl = await captureEmbed(store.file.id, embedId, {
             width: er.width,

@@ -45,6 +45,7 @@ When a design needs timeline choreography, physics springs, vector state machine
 - Embeds run inside a sandboxed `<iframe>` (`sandbox="allow-scripts"`, never `allow-same-origin`) with a strict Content Security Policy that allows inline scripts, WebAssembly, and scripts/assets from `cdn.jsdelivr.net`, `unpkg.com`, `cdnjs.cloudflare.com`, and `esm.sh`. Embeds cannot access Spark's DOM, tokens, or local server.
 - Spark injects a controllable clock before your scripts run, so the inspector's playback controls and `get_screenshot({ time })` can pause, scrub, and capture `requestAnimationFrame`, timers, and CSS animations inside the embed.
 - Call `get_embed_status({ nodeId })` to check whether the embed loaded, which external script sources it requested, and any runtime errors or unhandled promise rejections it threw.
+- Embeds you add while the file is open in Spark run right away. Embeds that were already in the file when Spark opened it, and copies of them, stay a still placeholder until the user presses Play in the Animation section; `get_embed_status` then reports `waitingForPlay: true`, and screenshots show the placeholder. Ask the user to press Play rather than recreating the embed.
 - **WebGL note:** Screenshots capture `<canvas>` elements by reading back their drawing buffer. For WebGL (such as Three.js), initialize the renderer with `preserveDrawingBuffer: true` or captures may appear blank.
 - Static SVG and PDF exports render embeds as neutral placeholder boxes; HTML and JSX exports emit `<iframe sandbox="allow-scripts" srcdoc="…">`.
 

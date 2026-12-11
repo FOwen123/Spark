@@ -143,3 +143,48 @@ test("embed sandbox blocks parent DOM access, blocks fetches to Spark server via
     await agent.close();
   }
 });
+
+test("embeds that came with a file wait for Play before their scripts run", async ({ page }) => {
+  await newFile(page);
+  const agent = await connectAgent("Gate agent");
+  try {
+    const board = (await callJson<{ id: string }>(agent, "create_artboard", { name: "GateBoard", styles: { width: "200px", height: "100px" } })).id;
+    const wrote = await callJson<{ created: { id: string }[] }>(agent, "write_html", {
+      targetNodeId: board,
+      html: `<spark-embed layer-name="Gated" style="width:200px;height:100px"><div id="s"></div><script>document.getElementById("s").textContent = "ran";</script></spark-embed>`,
+    });
+    const embedId = wrote.created[0].id;
+    const layer = page.locator(`[data-node="${embedId}"]`);
+    // Made in this session: it runs straight away.
+    await expect(layer.locator("iframe")).toBeVisible();
+
+    // Reopened, it is file content: nothing loads /embed (canvas, screenshot or a copy) until Play.
+    const loads: string[] = [];
+    page.on("request", (r) => {
+      if (r.url().includes("/embed/")) loads.push(r.url());
+    });
+    await page.reload();
+    await expect(layer).toHaveAttribute("data-embed-waiting", "");
+    const img = (await call(agent, "get_screenshot", { nodeId: board })).find((c) => c.type === "image");
+    expect(img?.mimeType).toBe("image/png");
+    const copy = (await callJson<{ nodes: { newId: string }[] }>(agent, "duplicate_nodes", { nodes: [{ id: embedId }] })).nodes[0].newId;
+    await expect(page.locator(`[data-node="${copy}"]`)).toHaveAttribute("data-embed-waiting", "");
+    expect(loads).toEqual([]);
+    expect(await callJson<EmbedStatus & { waitingForPlay: boolean }>(agent, "get_embed_status", { nodeId: embedId })).toMatchObject({
+      loaded: false,
+      waitingForPlay: true,
+    });
+
+    await page.getByRole("treeitem", { name: /GateBoard/ }).click();
+    const section = page.getByRole("region", { name: "Animation" });
+    await expect(section).toContainText("run after you press Play");
+    await section.getByRole("button", { name: "Play animation" }).click();
+    await expect(layer.locator("iframe[src]")).toBeVisible();
+    await expect(layer.frameLocator("iframe").locator("#s")).toHaveText("ran");
+    await expect
+      .poll(() => callJson<EmbedStatus & { waitingForPlay: boolean }>(agent, "get_embed_status", { nodeId: embedId }))
+      .toMatchObject({ loaded: true, waitingForPlay: false });
+  } finally {
+    await agent.close();
+  }
+});

@@ -1,4 +1,4 @@
-import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { type DocStore, useDetail, useKids, useNode } from "../lib/doc";
 import { embedRegistry, hashString } from "../lib/embed";
 import { safeAttrs, safeTag } from "../lib/svg";
@@ -79,6 +79,43 @@ function EmbedFrame({
   );
 }
 
+/** An embed that came with the file shows a still placeholder until the user presses Play (see DocStore.embedsFromFile). */
+function EmbedLayer(props: { store: DocStore; node: NodeView; nodeRef: (e: HTMLElement | SVGElement | null) => void; style: React.CSSProperties; offscreen: boolean }) {
+  const { store, node, nodeRef, style } = props;
+  const blocked = useSyncExternalStore(
+    (fn) => store.subscribe(fn),
+    () => store.embedBlocked(node.id),
+  );
+  if (blocked) {
+    return (
+      <div ref={nodeRef} data-node={node.id} data-kind="embed" data-embed-waiting="" style={style}>
+        {/* A script-less frame keeps the running embed's default box, so the layout doesn't change on Play. */}
+        <div style={{ position: "relative", width: "100%", height: "100%" }}>
+          <iframe title={node.name} sandbox="" tabIndex={-1} style={{ width: "100%", height: "100%", border: 0, display: "block", pointerEvents: "none" }} />
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              display: "grid",
+              placeItems: "center",
+              padding: 8,
+              textAlign: "center",
+              background: "repeating-linear-gradient(45deg, #0000 0 6px, #0001 6px 12px), #eee",
+              color: "#555",
+              font: "12px Geist, sans-serif",
+              pointerEvents: "none",
+            }}
+          >
+            Embed waiting · press Play in the Animation section to run it
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (props.offscreen) return <div ref={nodeRef} data-node={node.id} data-kind="embed" style={style} />;
+  return <EmbedFrame store={store} node={node} nodeRef={nodeRef} style={style} />;
+}
+
 export const NodeEl = memo(function NodeEl({ store, id }: { store: DocStore; id: string }) {
   const n = useNode(store, id);
   const kids = useKids(store, id);
@@ -121,10 +158,7 @@ export const NodeEl = memo(function NodeEl({ store, id }: { store: DocStore; id:
     // biome-ignore lint/security/noDangerouslySetInnerHtml: vector markup is built above with escaped attribute values
     return <svg ref={ref} data-node={id} data-kind="svg" style={style} dangerouslySetInnerHTML={{ __html: vectorMarkup(store, kids) }} />;
   }
-  if (n.kind === "embed") {
-    if (offscreen) return <div ref={ref} data-node={id} data-kind="embed" style={style} />;
-    return <EmbedFrame store={store} node={n} nodeRef={ref} style={style} />;
-  }
+  if (n.kind === "embed") return <EmbedLayer store={store} node={n} nodeRef={ref} style={style} offscreen={offscreen} />;
   const pending = n.image && n.image.status !== "ready";
   return (
     <div ref={ref} data-node={id} data-kind={n.kind} data-theme={n.theme} style={style}>

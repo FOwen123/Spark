@@ -207,7 +207,9 @@ export function App() {
       }
       if (m.t === "embedStatus") {
         const status = embedRegistry.getStatus(m.file as string, m.node as string);
-        conn.send({ t: "rendered", callId: m.callId, ok: true, data: status });
+        // A file that isn't open here gets a fresh store when it opens, so its embeds will wait.
+        const waitingForPlay = stores.get(m.file as string)?.embedBlocked(m.node as string) ?? true;
+        conn.send({ t: "rendered", callId: m.callId, ok: true, data: { ...status, waitingForPlay } });
       }
     });
     const offStatus = conn.onStatus((status) => {

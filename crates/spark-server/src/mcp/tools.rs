@@ -167,7 +167,7 @@ pub fn catalog() -> Vec<Value> {
         tool(
             "get_embed_status",
             Read,
-            "Load state, external script sources, and runtime errors reported by a sandboxed embed layer in the connected Spark window.",
+            "Load state, external script sources, and runtime errors reported by a sandboxed embed layer in the connected Spark window, and `waitingForPlay` when it came with the file and waits for the user to press Play.",
             json!({"fileId": file(), "nodeId": {"type": "string", "description": "Embed layer id."}}),
             &["nodeId"],
         ),

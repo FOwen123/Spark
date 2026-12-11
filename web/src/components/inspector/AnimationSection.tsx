@@ -1,6 +1,6 @@
 import { Pause, Play, RotateCcw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { artboardAnimationDuration, hasArtboardAnimations, restartBoardAnimations } from "../../lib/animation";
+import { artboardAnimationDuration, hasArtboardAnimations, restartBoardAnimations, subtreeIds } from "../../lib/animation";
 import type { DocStore } from "../../lib/doc";
 import { embedRegistry } from "../../lib/embed";
 import { IconButton, Section } from "./fields";
@@ -16,12 +16,17 @@ export function AnimationSection({ store, boardId }: { store: DocStore; boardId:
   // only when the document changes, and not at all in files with no keyframes or embeds.
   const { version } = store;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the walk depends on the document, which changes with its version
-  const { visible, duration } = useMemo(() => {
-    const embeds = embedRegistry.hasFile(store.file.id) && embedRegistry.embedsInBoard(store, boardId).length > 0;
-    if (!embeds && !Object.keys(store.keyframes).length) return { visible: false, duration: 0 };
+  const { visible, duration, waiting } = useMemo(() => {
+    const maybe = Object.keys(store.keyframes).length > 0 || store.embedsFromFile.size > 0 || embedRegistry.hasFile(store.file.id);
+    if (!maybe) return { visible: false, duration: 0, waiting: false };
+    const ids = subtreeIds(store, boardId);
     return {
       visible: hasArtboardAnimations(store, boardId, boardEl),
-      duration: artboardAnimationDuration(boardEl, embeds),
+      duration: artboardAnimationDuration(
+        boardEl,
+        ids.some((id) => store.nodes.get(id)?.kind === "embed"),
+      ),
+      waiting: ids.some((id) => !store.nodes.get(id)?.hidden && store.embedBlocked(id)),
     };
   }, [store, boardId, boardEl, version]);
   const [playing, setPlaying] = useState(true);
@@ -41,7 +46,7 @@ export function AnimationSection({ store, boardId }: { store: DocStore; boardId:
   }, [visible, boardEl, duration]);
 
   useEffect(() => {
-    if (!visible || !playing) return;
+    if (!visible || !playing || waiting) return;
     let raf = 0;
     const started = performance.now() - timeRef.current;
     const tick = () => {
@@ -59,7 +64,7 @@ export function AnimationSection({ store, boardId }: { store: DocStore; boardId:
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [visible, playing, store, boardId, duration]);
+  }, [visible, playing, waiting, store, boardId, duration]);
 
   if (!visible) return null;
 
@@ -67,7 +72,11 @@ export function AnimationSection({ store, boardId }: { store: DocStore; boardId:
     const el = store.boardElement?.(boardId);
     const anims = el && typeof el.getAnimations === "function" ? el.getAnimations({ subtree: true }) : [];
     const list = embedRegistry.embedsInBoard(store, boardId);
-    if (playing) {
+    if (waiting) {
+      store.allowEmbeds();
+      for (const a of anims) a.play();
+      setPlaying(true);
+    } else if (playing) {
       for (const a of anims) a.pause();
       for (const e of list) e.pause();
       setPlaying(false);
@@ -106,8 +115,8 @@ export function AnimationSection({ store, boardId }: { store: DocStore; boardId:
   return (
     <Section title="Animation">
       <div className="flex items-center gap-1.5">
-        <IconButton label={playing ? "Pause animation" : "Play animation"} onClick={togglePlay}>
-          {playing ? <Pause size={13} /> : <Play size={13} />}
+        <IconButton label={playing && !waiting ? "Pause animation" : "Play animation"} onClick={togglePlay}>
+          {playing && !waiting ? <Pause size={13} /> : <Play size={13} />}
         </IconButton>
         <IconButton label="Restart animation" onClick={restart}>
           <RotateCcw size={13} />
@@ -126,6 +135,7 @@ export function AnimationSection({ store, boardId }: { store: DocStore; boardId:
           {fmtTime(time)}
         </span>
       </div>
+      {waiting && <p className="mt-1.5 text-xs text-fg-2">Embeds in this file run after you press Play.</p>}
     </Section>
   );
 }
