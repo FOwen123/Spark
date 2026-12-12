@@ -223,6 +223,12 @@ const EMBED_RUNTIME_JS: &str = r##"(function() {
     }
   }
 
+  // Virtual time each animation first showed up, so ones made later by timers seek relative to it.
+  const animStart = new WeakMap();
+  function noteAnims() {
+    for (const a of cssAnims()) if (!animStart.has(a)) animStart.set(a, virtualTime);
+  }
+
   function seekTo(target) {
     const t = Math.max(0, Number(target) || 0);
     pauseAll();
@@ -234,12 +240,14 @@ const EMBED_RUNTIME_JS: &str = r##"(function() {
         flushOneRaf(virtualTime);
       }
     } else {
+      noteAnims();
       let guard = 0;
       while (virtualTime < t && guard++ < 6000) {
         hasStepped = true;
         const next = Math.min(t, virtualTime + STEP);
         fireDueTimers(next);
         flushOneRaf(next);
+        noteAnims();
         if (next >= t) break;
       }
     }
@@ -247,7 +255,7 @@ const EMBED_RUNTIME_JS: &str = r##"(function() {
     for (const a of cssAnims()) {
       try {
         a.pause();
-        a.currentTime = t;
+        a.currentTime = Math.max(0, t - (animStart.get(a) ?? 0));
       } catch (_) {}
     }
   }

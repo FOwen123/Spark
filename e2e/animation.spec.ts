@@ -44,7 +44,8 @@ test("keyframes play on canvas, measure at rest without restarting, and respond 
         box.evaluate((el) => {
           const a = el.getAnimations()[0];
           const t = Number(a?.currentTime ?? 0);
-          return t > 250 && el.getBoundingClientRect().width > 105;
+          // offsetWidth is the layer's own CSS width, unscaled by the canvas zoom.
+          return t > 250 && (el as HTMLElement).offsetWidth > 105;
         }),
       )
       .toBe(true);

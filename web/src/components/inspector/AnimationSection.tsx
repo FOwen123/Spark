@@ -98,6 +98,7 @@ export function AnimationSection({ store, boardId }: { store: DocStore; boardId:
   const scrub = (nextMs: number) => {
     const t = Math.max(0, Math.min(duration, nextMs));
     const el = store.boardElement?.(boardId);
+    restartBoardAnimations(store, boardId, el); // brings back finished animations, which getAnimations() drops
     const anims = el && typeof el.getAnimations === "function" ? el.getAnimations({ subtree: true }) : [];
     for (const a of anims) {
       a.pause();

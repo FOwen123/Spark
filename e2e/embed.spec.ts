@@ -108,8 +108,7 @@ test("embed sandbox blocks parent DOM access, blocks fetches to Spark server via
 
           // 2. Try fetching Spark's own server origin (must be blocked by CSP connect-src).
           fetch(${JSON.stringify(`${serverOrigin}/health`)})
-            .then(() => { throw new Error("FETCH_LEAKED"); })
-            .catch(() => { throw new Error("FETCH_BLOCKED"); });
+            .then(() => { throw new Error("FETCH_LEAKED"); }, () => { throw new Error("FETCH_BLOCKED"); });
 
           // 3. Send forged postMessage types to parent (must be ignored).
           window.parent.postMessage({ type: "patch", file: ${JSON.stringify(info.fileId)}, nodes: {}, name: "HACKED" }, "*");

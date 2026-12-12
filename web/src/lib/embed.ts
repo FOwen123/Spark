@@ -99,9 +99,9 @@ class EmbedRegistry {
         if (entry.pendingSeek !== null) {
           const t = entry.pendingSeek;
           entry.pendingSeek = null;
-          entry.mode = "paused";
-          entry.pausedTime = t;
           entry.iframe.contentWindow?.postMessage({ type: "spark:embed:seek", time: t }, "*");
+          if (entry.mode === "live") entry.iframe.contentWindow?.postMessage({ type: "spark:embed:play" }, "*");
+          else entry.pausedTime = t;
         }
       } else if (msg.type === "spark:embed:error") {
         if (entry.status.errors.length < MAX_ERRORS) {
@@ -130,9 +130,11 @@ class EmbedRegistry {
       pendingSeek: null,
       controller: {
         play: () => {
-          entry.pendingSeek = null;
           entry.mode = "live";
           entry.pausedTime = null;
+          // A reload is on its way: it seeks to pendingSeek when ready, then plays (see the ready handler).
+          if (!entry.status.loaded) return;
+          entry.pendingSeek = null;
           entry.iframe.contentWindow?.postMessage({ type: "spark:embed:play" }, "*");
         },
         pause: () => {
@@ -144,6 +146,7 @@ class EmbedRegistry {
           // A reload is already on its way: it steps forward to whatever target is newest.
           if (!entry.status.loaded && entry.pendingSeek !== null) {
             entry.pendingSeek = t;
+            entry.mode = "paused";
             return;
           }
           if (entry.mode === "paused" && entry.pausedTime !== null && t >= entry.pausedTime && entry.status.loaded) {

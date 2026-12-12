@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { copyPayload, readSparkClip, textIds, topLevel } from "../lib/clipboard";
+import { copyPayload, readSparkClip, textIds, topLevel, waitingEmbeds } from "../lib/clipboard";
 import { type DocStore, useDoc } from "../lib/doc";
 import type { Camera } from "../lib/geometry";
 import { commandFor } from "../lib/keymap";
@@ -103,13 +103,15 @@ export function Editor({ store, agents, calls }: { store: DocStore; agents: Agen
       })());
       const spark = readSparkClip(data.html);
       if (spark) {
+        for (const html of waitingEmbeds(spark)) store.embedsFromFile.add(html);
+        const keyframes = spark.keyframes;
         if (mode === "replace") {
-          const r = await store.do<{ ids: string[] }>({ type: "pasteSpark", roots: spark.roots, replace: topLevel(store, sel) });
+          const r = await store.do<{ ids: string[] }>({ type: "pasteSpark", roots: spark.roots, replace: topLevel(store, sel), keyframes });
           return store.select(r.ids);
         }
         const rects = spark.roots.flatMap((t) => (t.rect ? [t.rect] : []));
         const origin = mode === "top" && rects.length ? { x: Math.min(...rects.map((r) => r.x)), y: Math.min(...rects.map((r) => r.y)) } : undefined;
-        const r = await store.do<{ ids: string[] }>({ type: "pasteSpark", parent, roots: spark.roots, from: spark.from, ...(origin ?? at ?? {}) });
+        const r = await store.do<{ ids: string[] }>({ type: "pasteSpark", parent, roots: spark.roots, from: spark.from, keyframes, ...(origin ?? at ?? {}) });
         return store.select(r.ids);
       }
       const image = data.files.find((f) => f.type.startsWith("image/"));

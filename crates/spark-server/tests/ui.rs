@@ -425,12 +425,14 @@ async fn style_text_replace_and_svg_intents() {
     go(&mut ws, &mut seen, json!({"type": "adjustText", "ids": [t], "prop": "fontWeight", "dir": 1})).await;
     assert_eq!(node(&seen, &t)["style"]["fontWeight"], 500);
 
-    // Replace swaps the target for the clipboard layers at its place, in one step.
+    // Replace swaps the target for the clipboard layers at its place, in one step, bringing the
+    // @keyframes they were copied with.
     let mut clip = node(&seen, &a);
     for k in ["parent", "key", "css"] {
         clip.as_object_mut().unwrap().remove(k);
     }
-    let r = go(&mut ws, &mut seen, json!({"type": "pasteSpark", "roots": [{"node": clip, "rect": {"x": 10, "y": 10, "w": 100, "h": 50}, "children": []}], "replace": [b]})).await;
+    let r = go(&mut ws, &mut seen, json!({"type": "pasteSpark", "roots": [{"node": clip, "rect": {"x": 10, "y": 10, "w": 100, "h": 50}, "children": []}], "replace": [b], "keyframes": {"fade": "from { opacity: 0; } to { opacity: 1; }"}})).await;
+    assert!(seen.iter().any(|m| m["keyframes"]["fade"].is_string()));
     let new = r["ids"][0].as_str().unwrap().to_string();
     assert!(node(&seen, &b).is_null());
     assert_eq!(node(&seen, &new)["css"]["left"], "200px");

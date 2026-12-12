@@ -4,6 +4,7 @@ import { domToPng } from "modern-screenshot";
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { ElementRegistry, NodeEl, OffscreenEmbed } from "../components/NodeTree";
+import { restartBoardAnimations } from "./animation";
 import { type DocStore, keyframesCss, themeCss, tokenVars } from "./doc";
 import { captureEmbed } from "./embed";
 import { loadFonts } from "./fonts";
@@ -73,6 +74,8 @@ export function renderToPng(store: DocStore, nodeId: string, scale: number, time
     const el = reg.get(nodeId) as HTMLElement | undefined;
     if (!el) throw new Error(`node ${nodeId} did not render`);
     await imagesReady(el);
+    // Short animations can finish while fonts and images load, which drops them from getAnimations().
+    if (time !== undefined) restartBoardAnimations(store, boardId, boardEl);
 
     const anims = boardEl && typeof boardEl.getAnimations === "function" ? boardEl.getAnimations({ subtree: true }) : [];
     if (time === undefined) {

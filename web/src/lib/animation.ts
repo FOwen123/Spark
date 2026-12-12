@@ -102,29 +102,28 @@ export function artboardAnimationDuration(boardEl: HTMLElement | undefined, hasE
 /** Restarts all CSS animations inside `boardEl`, including finite ones that already finished. */
 export function restartBoardAnimations(store: DocStore, boardId: string, boardEl: HTMLElement | undefined) {
   if (!boardEl) return;
-  const activeTargets = new Set<Element>();
-  const anims = typeof boardEl.getAnimations === "function" ? boardEl.getAnimations({ subtree: true }) : [];
-  for (const anim of anims) {
-    const target = (anim.effect as KeyframeEffect | null)?.target;
-    if (target) activeTargets.add(target);
-    try {
-      anim.currentTime = 0;
-      anim.play();
-    } catch {
-      // ignore detached animations
-    }
-  }
-  // Finite CSS animations without fill-mode drop from getAnimations() once finished; re-trigger them.
+  // Finite CSS animations without fill-mode drop from getAnimations() once finished, even beside a
+  // running one on the same layer; re-trigger every animated layer.
   for (const id of subtreeIds(store, boardId)) {
     const n = store.nodes.get(id);
     if (!n || n.hidden) continue;
     const animCss = n.css.animation ?? n.css.animationName;
     if (!animCss || animCss === "none") continue;
     const el = boardEl.getAttribute("data-node") === id ? boardEl : boardEl.querySelector<HTMLElement>(`[data-node="${id}"]`);
-    if (!el || activeTargets.has(el)) continue;
+    if (!el) continue;
     const prev = el.style.animationName;
     el.style.animationName = "none";
     void el.offsetWidth;
     el.style.animationName = prev;
+  }
+  // After the toggles, so animations recreated paused by their CSS play too.
+  const anims = typeof boardEl.getAnimations === "function" ? boardEl.getAnimations({ subtree: true }) : [];
+  for (const anim of anims) {
+    try {
+      anim.currentTime = 0;
+      anim.play();
+    } catch {
+      // ignore detached animations
+    }
   }
 }
