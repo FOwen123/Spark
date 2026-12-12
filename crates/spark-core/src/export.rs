@@ -44,6 +44,7 @@ pub fn to_json(doc: &Document) -> Value {
         "schema": crate::store::SCHEMA,
         "pages": pages,
         "tokens": doc.tokens.values().collect::<Vec<_>>(),
+        "keyframes": doc.keyframes,
         "assets": doc.assets.iter().map(|(h, a)| json!({"hash": h, "mime": a.mime, "bytes": a.bytes.len()})).collect::<Vec<_>>(),
     })
 }

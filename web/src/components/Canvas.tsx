@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type DocStore, pendingReveal, themeCss, tokenVars, useDoc } from "../lib/doc";
+import { withAnimationsAtRest } from "../lib/animation";
+import { type DocStore, keyframesCss, pendingReveal, themeCss, tokenVars, useDoc } from "../lib/doc";
 import { loadFonts } from "../lib/fonts";
 import {
   type Camera,
@@ -441,7 +442,7 @@ export function Canvas(props: {
       if (store.nodes.get(b)?.parent !== store.page) continue;
       // Shells keep the rects they arrived with; their contents aren't on the page to measure.
       if (!store.detail.has(b)) continue;
-      visit(b);
+      withAnimationsAtRest(reg.get(b), () => visit(b));
     }
     if (Object.keys(out).length) {
       store.conn.send({ t: "rects", file: store.file.id, rects: out });
@@ -484,10 +485,15 @@ export function Canvas(props: {
       cancelAnimationFrame(measureFrame.current);
       measure();
     };
+    store.boardElement = (id) => {
+      const e = reg.get(id);
+      return e instanceof HTMLElement ? e : undefined;
+    };
     return () => {
       store.flushMeasure = undefined;
+      store.boardElement = undefined;
     };
-  }, [store, measure]);
+  }, [store, measure, reg]);
 
   useEffect(() => {
     scheduleMeasure("all");
@@ -751,14 +757,15 @@ export function Canvas(props: {
     return store.page;
   };
 
-  /** The selection's bounds in world space, read live from the DOM (measured rects can lag a frame). */
+  /** The selection's bounds in world space, read live from the DOM at rest (measured rects can lag a frame). */
   const liveSelection = (): Rect | null => {
     const v = vp.current?.getBoundingClientRect();
     const cam = camRef.current;
     const rects = store.selection.map((id) => {
       const el = reg.get(id);
       if (!el || !v) return store.rects.get(id);
-      const r = el.getBoundingClientRect();
+      const board = store.artboardOf(id);
+      const r = withAnimationsAtRest(board ? reg.get(board) : el, () => el.getBoundingClientRect());
       return { x: (r.left - v.left - cam.x) / cam.zoom, y: (r.top - v.top - cam.y) / cam.zoom, w: r.width / cam.zoom, h: r.height / cam.zoom };
     });
     return union(rects.filter((r): r is Rect => !!r));
@@ -1169,6 +1176,7 @@ export function Canvas(props: {
         }}
       >
         <style>{themeCss(store.file.id, store.tokens)}</style>
+        <style data-testid="spark-keyframes">{keyframesCss(store.keyframes)}</style>
         <div ref={camEl} className="spark-camera" data-testid="camera">
           <LevelOfDetail.Provider value={true}>
             <PageContent store={store} page={store.page} />

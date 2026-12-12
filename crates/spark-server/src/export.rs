@@ -405,6 +405,7 @@ pub async fn export_node(
     format: Format,
     scale: Scale,
     quality: u8,
+    time: Option<f64>,
 ) -> Result<(String, Vec<u8>), String> {
     let boxes =
         if matches!(format, Format::Svg | Format::Pdf) { browser_layout(hub, doc, &[id]).await? } else { Boxes::new() };
@@ -460,7 +461,7 @@ pub async fn export_node(
             let img = match (hub, svg) {
                 (Some(h), None) => {
                     let r = rect.ok_or_else(|| format!("{name} has no measured size yet; open the file in Spark once"))?;
-                    let png = h.render(&file, id, scale.factor(r.w, r.h)).await?;
+                    let png = h.render(&file, id, scale.factor(r.w, r.h), time).await?;
                     image::load_from_memory(&png).map_err(|e| e.to_string())?.to_rgba8()
                 }
                 (_, Some(svg)) => rasterize(&svg, scale)?,
@@ -568,10 +569,11 @@ pub async fn export_presets(
     id: NodeId,
     presets: &[Preset],
     dir: &Path,
+    time: Option<f64>,
 ) -> Result<Vec<PathBuf>, String> {
     let mut paths = Vec::new();
     for (format, scale, suffix, quality) in presets {
-        let (name, bytes) = export_node(hub, doc, id, *format, *scale, *quality).await?;
+        let (name, bytes) = export_node(hub, doc, id, *format, *scale, *quality, time).await?;
         let suffix = if suffix.is_empty() && format.is_raster() { scale.suffix() } else { suffix.clone() };
         paths.push(save(dir, &format!("{name}{suffix}"), format.ext(), &bytes)?);
     }

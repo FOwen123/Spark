@@ -119,6 +119,11 @@ pub enum Op {
         name: String,
         token: Option<Token>,
     },
+    /// Create, change (`Some`) or remove (`None`) a `@keyframes` definition.
+    SetKeyframes {
+        name: String,
+        css: Option<String>,
+    },
     /// Add an embedded asset. Assets are immutable, so this op has no inverse.
     AddAsset {
         hash: String,
@@ -166,6 +171,7 @@ pub struct Dirty {
     pub nodes: HashSet<NodeId>,
     pub pages: bool,
     pub tokens: HashSet<String>,
+    pub keyframes: HashSet<String>,
     pub assets: HashSet<String>,
     pub layout: HashSet<NodeId>,
     pub meta: bool,
@@ -176,6 +182,7 @@ impl Dirty {
         self.nodes.is_empty()
             && !self.pages
             && self.tokens.is_empty()
+            && self.keyframes.is_empty()
             && self.assets.is_empty()
             && self.layout.is_empty()
             && !self.meta
@@ -185,6 +192,7 @@ impl Dirty {
         self.nodes.extend(other.nodes);
         self.pages |= other.pages;
         self.tokens.extend(other.tokens);
+        self.keyframes.extend(other.keyframes);
         self.assets.extend(other.assets);
         self.layout.extend(other.layout);
         self.meta |= other.meta;
@@ -200,6 +208,8 @@ pub struct Document {
     pub(crate) tree: HashMap<NodeId, (Parent, String)>,
     children: HashMap<Parent, Vec<(String, NodeId)>>,
     pub tokens: BTreeMap<String, Token>,
+    /// Document-level CSS `@keyframes`: name → canonical stops+declarations body.
+    pub keyframes: BTreeMap<String, String>,
     /// The file's style guide: markdown rules and decisions that agents read before designing.
     pub guide: String,
     pub assets: BTreeMap<String, Asset>,
@@ -614,6 +624,19 @@ impl Document {
                 self.dirty.tokens.insert(name.clone());
                 Ok(Some(Op::SetToken { name, token: old }))
             }
+            Op::SetKeyframes { name, css } => {
+                crate::keyframes::validate_name(&name).map_err(OpError::Invalid)?;
+                let canonical = match css {
+                    Some(body) => Some(crate::keyframes::parse_and_canonicalize(&body).map_err(OpError::Invalid)?),
+                    None => None,
+                };
+                let old = match canonical {
+                    Some(body) => self.keyframes.insert(name.clone(), body),
+                    None => self.keyframes.remove(&name),
+                };
+                self.dirty.keyframes.insert(name.clone());
+                Ok(Some(Op::SetKeyframes { name, css: old }))
+            }
             Op::AddAsset { hash, mime, bytes } => {
                 if !self.assets.contains_key(&hash) {
                     self.assets.insert(hash.clone(), Asset { mime, bytes });
@@ -664,6 +687,13 @@ fn set_node_prop(node: &mut Node, prop: &str, value: Value) -> Result<Value, OpE
             }
             let text: String = serde_json::from_value(value).map_err(bad)?;
             serde_json::to_value(node.text.replace(text)).unwrap()
+        }
+        "html" => {
+            if node.kind != NodeKind::Embed {
+                return invalid(format!("{} is not an embed node", node.id));
+            }
+            let html: String = serde_json::from_value(value).map_err(bad)?;
+            serde_json::to_value(node.html.replace(html)).unwrap()
         }
         "tag" => {
             if node.kind != NodeKind::Vector {
@@ -765,6 +795,45 @@ mod tests {
             assert!(doc.apply(Op::Set { id: board, prop: "layoutGuides".into(), value: bad }).is_err());
         }
         assert!(doc.apply(Op::Set { id: text, prop: "layoutGuides".into(), value: cols }).is_err(), "frames only");
+    }
+
+    #[test]
+    fn keyframes_op_and_undo_and_embed_html() {
+        let (mut doc, _, board) = doc_with_artboard();
+        let inv = doc
+            .apply(Op::SetKeyframes {
+                name: "spin".into(),
+                css: Some("from { transform: rotate(0deg); } to { transform: rotate(360deg); }".into()),
+            })
+            .unwrap()
+            .unwrap();
+        assert!(doc.keyframes.contains_key("spin"));
+        let inv2 = doc
+            .apply(Op::SetKeyframes { name: "spin".into(), css: Some("0% { opacity: 0 } 100% { opacity: 1 }".into()) })
+            .unwrap()
+            .unwrap();
+        assert!(doc.keyframes["spin"].contains("opacity: 1"));
+        doc.apply(inv2).unwrap();
+        assert!(doc.keyframes["spin"].contains("rotate(360deg)"));
+        doc.apply(inv).unwrap();
+        assert!(!doc.keyframes.contains_key("spin"));
+        assert!(
+            doc.apply(Op::SetKeyframes { name: "--bad".into(), css: Some("from { opacity: 0; }".into()) }).is_err()
+        );
+        assert!(
+            doc.apply(Op::SetKeyframes { name: "ok".into(), css: Some("from { color: red } } body {}".into()) })
+                .is_err()
+        );
+
+        let embed = add(&mut doc, board, NodeKind::Embed);
+        let inv_html = doc
+            .apply(Op::Set { id: embed, prop: "html".into(), value: json!("<canvas id=\"c\"></canvas>") })
+            .unwrap()
+            .unwrap();
+        assert_eq!(doc.node(embed).unwrap().html.as_deref(), Some("<canvas id=\"c\"></canvas>"));
+        doc.apply(inv_html).unwrap();
+        assert_eq!(doc.node(embed).unwrap().html.as_deref(), Some(""));
+        assert!(doc.apply(Op::Set { id: board, prop: "html".into(), value: json!("<div/>") }).is_err());
     }
 
     #[test]

@@ -17,10 +17,11 @@ use crate::{
 };
 
 /// Current schema version, stored in SQLite's `user_version`.
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 
 /// `MIGRATIONS[i]` upgrades a file from version `i` to `i + 1`.
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE pages (id TEXT PRIMARY KEY, idx INTEGER NOT NULL, json TEXT NOT NULL);
     CREATE TABLE nodes (id TEXT PRIMARY KEY, json TEXT NOT NULL);
@@ -30,7 +31,11 @@ const MIGRATIONS: &[&str] = &["
     CREATE TABLE assets (hash TEXT PRIMARY KEY, mime TEXT NOT NULL, bytes BLOB NOT NULL);
     CREATE TABLE ops (seq INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, json TEXT NOT NULL);
     CREATE TABLE layout (id TEXT PRIMARY KEY, x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL);
-"];
+",
+    "
+    CREATE TABLE keyframes (name TEXT PRIMARY KEY, css TEXT NOT NULL);
+",
+];
 
 /// The op log keeps the most recent transactions only.
 const OPS_KEPT: i64 = 10_000;
@@ -101,6 +106,7 @@ impl Store {
         doc.dirty.pages = true;
         doc.dirty.nodes = doc.nodes.keys().copied().collect();
         doc.dirty.tokens = doc.tokens.keys().cloned().collect();
+        doc.dirty.keyframes = doc.keyframes.keys().cloned().collect();
         doc.dirty.assets = doc.assets.keys().cloned().collect();
         doc.dirty.layout = doc.measured.keys().copied().collect();
         store.save(doc, &[])?;
@@ -185,6 +191,14 @@ impl Store {
                     params![name, serde_json::to_string(t)?],
                 )?,
                 None => tx.execute("DELETE FROM tokens WHERE name = ?1", params![name])?,
+            };
+        }
+        for name in &dirty.keyframes {
+            match doc.keyframes.get(name) {
+                Some(css) => {
+                    tx.execute("INSERT OR REPLACE INTO keyframes (name, css) VALUES (?1, ?2)", params![name, css])?
+                }
+                None => tx.execute("DELETE FROM keyframes WHERE name = ?1", params![name])?,
             };
         }
         for hash in &dirty.assets {
@@ -296,6 +310,16 @@ fn load(conn: &Connection) -> Result<Document, StoreError> {
         let t: Token = serde_json::from_str(&j?)?;
         doc.tokens.insert(t.name.clone(), t);
     }
+    let mut st = conn.prepare("SELECT name, css FROM keyframes")?;
+    for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (name, css) = row?;
+        // Files can come from anyone: rows that fail the sanitizer never reach the canvas.
+        if crate::keyframes::validate_name(&name).is_ok()
+            && let Ok(css) = crate::keyframes::parse_and_canonicalize(&css)
+        {
+            doc.keyframes.insert(name, css);
+        }
+    }
     let mut st = conn.prepare("SELECT hash, mime, bytes FROM assets")?;
     for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?)))? {
         let (hash, mime, bytes) = row?;
@@ -343,6 +367,11 @@ mod tests {
         doc.apply(Op::AddAsset { hash: "abc".into(), mime: "image/png".into(), bytes: Arc::new(vec![1, 2, 3]) })
             .unwrap();
         doc.apply(Op::SetGuide { text: "# Rules\n- 8px grid".into() }).unwrap();
+        doc.apply(Op::SetKeyframes {
+            name: "fade".into(),
+            css: Some("from { opacity: 0; } to { opacity: 1; }".into()),
+        })
+        .unwrap();
         doc.set_measured(board, Rect { x: 0.0, y: 0.0, w: 400.0, h: 300.0 });
         doc
     }
@@ -361,6 +390,7 @@ mod tests {
         let board = doc.children(Parent::Page(doc.pages[0].id)).next().unwrap();
         assert_eq!(loaded.node(board), doc.node(board));
         assert_eq!(loaded.tokens, doc.tokens);
+        assert_eq!(loaded.keyframes, doc.keyframes);
         assert_eq!(loaded.guide, "# Rules\n- 8px grid");
         assert_eq!(loaded.assets["abc"].bytes.as_slice(), &[1, 2, 3]);
         assert_eq!(loaded.measured.get(&board).unwrap().w, 400.0);
@@ -411,6 +441,68 @@ mod tests {
         migrate(&mut conn).unwrap();
         assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0)).unwrap(), SCHEMA);
         migrate(&mut conn).unwrap();
+    }
+
+    #[test]
+    fn load_drops_keyframes_rows_that_fail_the_sanitizer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("evil.spark");
+        Store::create(&path, &mut Document::new("Evil")).unwrap();
+        let conn = connect(&path).unwrap();
+        conn.execute("INSERT INTO keyframes (name, css) VALUES ('x', 'from{}} body{display:none} y{')", []).unwrap();
+        conn.execute("INSERT INTO keyframes (name, css) VALUES ('a{b', 'to { opacity: 1; }')", []).unwrap();
+        conn.execute("INSERT INTO keyframes (name, css) VALUES ('ok', 'to{opacity:1}')", []).unwrap();
+        drop(conn);
+        let (_, loaded) = Store::open(&path).unwrap();
+        assert_eq!(loaded.keyframes.keys().collect::<Vec<_>>(), ["ok"]);
+        assert_eq!(loaded.keyframes["ok"], "  to { opacity: 1; }");
+    }
+
+    #[test]
+    fn migrates_v1_database_and_round_trips_keyframes_and_embeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v1.spark");
+        {
+            let conn = connect(&path).unwrap();
+            conn.execute_batch(MIGRATIONS[0]).unwrap();
+            conn.pragma_update(None, "user_version", 1u32).unwrap();
+            conn.execute("INSERT INTO meta (key, value) VALUES ('id', '01JTESTV100000000000000000')", []).unwrap();
+            conn.execute("INSERT INTO meta (key, value) VALUES ('name', 'Legacy')", []).unwrap();
+            let page =
+                Page { id: crate::id::PageId(1), name: "Page 1".into(), icon: None, canvas: None, divider: false };
+            conn.execute(
+                "INSERT INTO pages (id, idx, json) VALUES ('p-1', 0, ?1)",
+                params![serde_json::to_string(&page).unwrap()],
+            )
+            .unwrap();
+        }
+        let (mut store, mut doc) = Store::open(&path).unwrap();
+        assert_eq!(doc.name, "Legacy");
+        assert!(doc.keyframes.is_empty());
+        let page = doc.pages[0].id;
+        let eid = doc.alloc_node();
+        let mut embed = Node::new(eid, NodeKind::Embed);
+        embed.html = Some("<div id=\"a\"></div><script>console.log(1)</script>".into());
+        let key = doc.key_at(Parent::Page(page), None, None);
+        let ops = vec![
+            Op::SetKeyframes { name: "pulse".into(), css: Some("from { opacity: 0.5; } to { opacity: 1; }".into()) },
+            Op::Insert { node: embed, parent: Parent::Page(page), key },
+        ];
+        for op in &ops {
+            doc.apply(op.clone()).unwrap();
+        }
+        store.save(&mut doc, &ops).unwrap();
+        drop(store);
+        let (_, reloaded) = Store::open(&path).unwrap();
+        assert_eq!(
+            reloaded.keyframes.get("pulse").map(String::as_str),
+            Some("  from { opacity: 0.5; }\n  to { opacity: 1; }")
+        );
+        assert_eq!(reloaded.node(eid).unwrap().kind, NodeKind::Embed);
+        assert_eq!(
+            reloaded.node(eid).unwrap().html.as_deref(),
+            Some("<div id=\"a\"></div><script>console.log(1)</script>")
+        );
     }
 }
 

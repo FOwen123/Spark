@@ -12,11 +12,15 @@ use spark_core::{
 
 const MAX_IMAGE: usize = 25 << 20;
 
-/// Image URLs used by `<img src>` and `url(...)` in inline styles.
+/// Image URLs used by `<img src>` and `url(...)` in inline styles. Embed contents are kept as
+/// raw HTML and load in their own frame, so nothing inside `<spark-embed>` is fetched here.
 pub fn image_urls(html: &str) -> Vec<String> {
     let doc = Html::parse_fragment(html);
     let mut out = Vec::new();
     for el in doc.select(&Selector::parse("[src], [style]").unwrap()) {
+        if el.ancestors().any(|a| a.value().as_element().is_some_and(|e| e.name() == "spark-embed")) {
+            continue;
+        }
         if let Some(src) = el.value().attr("src") {
             out.push(src.trim().to_string());
         }
@@ -158,7 +162,9 @@ mod tests {
 
     #[test]
     fn finds_urls_and_decodes_data() {
-        let urls = image_urls(r#"<img src="a.png"><div style="background: url('b.jpg') center / cover"></div>"#);
+        let urls = image_urls(
+            r#"<img src="a.png"><div style="background: url('b.jpg') center / cover"></div><spark-embed><script src="https://cdn.example/x.js"></script><img src="c.png"></spark-embed>"#,
+        );
         assert_eq!(urls, vec!["a.png", "b.jpg"]);
         let png = decode_data_uri("data:image/png;base64,iVBORw0KGgo=").unwrap();
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));

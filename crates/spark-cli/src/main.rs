@@ -213,7 +213,7 @@ async fn export(
         save_error: None,
     }));
     for id in ids {
-        for p in ex::export_presets(None, &open, id, &presets, &dir).await.map_err(anyhow::Error::msg)? {
+        for p in ex::export_presets(None, &open, id, &presets, &dir, None).await.map_err(anyhow::Error::msg)? {
             say(&p.display().to_string());
         }
     }

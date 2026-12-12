@@ -19,6 +19,7 @@ import {
   ShadowSection,
   TypographySection,
 } from "./inspector/sections";
+import { AnimationSection } from "./inspector/AnimationSection";
 import { GuidesSection } from "./inspector/GuidesSection";
 import { ConnectDialog } from "./ConnectDialog";
 import { PanelResizer } from "./PanelResizer";
@@ -184,6 +185,7 @@ export function Inspector(props: {
   useRects(store);
   const ids = store.selection.filter((id) => store.nodes.has(id));
   const n = ids.length ? store.nodes.get(ids[0]) : undefined;
+  const boardId = ids.length ? store.artboardOf(ids[0]) : undefined;
   const tokens = new Map(store.tokens.map((t) => [t.name, t.value]));
   const ctx: Ctx | null = n
     ? {
@@ -221,6 +223,7 @@ export function Inspector(props: {
             <ShadowSection {...ctx} />
             {ctx.n.kind === "text" && <TypographySection {...ctx} />}
             <EffectsSection {...ctx} />
+            {boardId && <AnimationSection store={store} boardId={boardId} />}
             <SelectionColorsSection store={store} ids={ids} tokens={tokens} />
             <ExportSection {...ctx} />
           </>

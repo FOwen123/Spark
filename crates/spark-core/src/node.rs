@@ -23,6 +23,8 @@ pub enum NodeKind {
     Svg,
     /// An SVG child element (`path`, `circle`, `g`, …) named by `tag`.
     Vector,
+    /// A sandboxed HTML/JS embed rendered inside an opaque-origin iframe.
+    Embed,
 }
 
 impl NodeKind {
@@ -33,6 +35,7 @@ impl NodeKind {
             NodeKind::Text => "Text",
             NodeKind::Svg => "SVG",
             NodeKind::Vector => "Vector",
+            NodeKind::Embed => "Embed",
         }
     }
 
@@ -41,7 +44,7 @@ impl NodeKind {
         match parent {
             NodeKind::Frame => self != NodeKind::Vector,
             NodeKind::Svg | NodeKind::Vector => self == NodeKind::Vector,
-            NodeKind::Rect | NodeKind::Text => false,
+            NodeKind::Rect | NodeKind::Text | NodeKind::Embed => false,
         }
     }
 }
@@ -120,6 +123,9 @@ pub struct Node {
     /// Text content (text nodes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// HTML document body (embed nodes, rendered in a sandboxed iframe).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub html: Option<String>,
     /// SVG tag (vector nodes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
@@ -153,6 +159,7 @@ impl Node {
             hidden: false,
             locked: false,
             text: (kind == NodeKind::Text).then(String::new),
+            html: (kind == NodeKind::Embed).then(String::new),
             tag: None,
             attrs: BTreeMap::new(),
             style: Style::default(),

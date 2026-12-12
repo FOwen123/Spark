@@ -95,7 +95,7 @@ pub fn parse_declarations(css: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn valid_prop(p: &str) -> bool {
+pub(crate) fn valid_prop(p: &str) -> bool {
     let body = p.strip_prefix("--").or_else(|| p.strip_prefix('-')).unwrap_or(p);
     !body.is_empty()
         && body.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || p.starts_with("--"))

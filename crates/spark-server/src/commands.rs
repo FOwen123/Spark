@@ -24,6 +24,15 @@ fn parse<T: for<'de> Deserialize<'de>>(cmd: &Value) -> Result<T, String> {
     serde_json::from_value(cmd.clone()).map_err(|e| format!("bad command: {e}"))
 }
 
+/// `@keyframes` copied along with layers from another file; names this file already defines keep their definition.
+fn clip_keyframes(open: &OpenDoc, cmd: &Value) -> Vec<Op> {
+    let Some(defs) = cmd["keyframes"].as_object() else { return vec![] };
+    defs.iter()
+        .filter(|(name, _)| !open.editor.doc.keyframes.contains_key(*name))
+        .filter_map(|(name, css)| Some(Op::SetKeyframes { name: name.clone(), css: Some(css.as_str()?.to_string()) }))
+        .collect()
+}
+
 fn ids(v: &[String]) -> Result<Vec<NodeId>, String> {
     v.iter().map(|s| s.parse().map_err(|e: spark_core::id::IdError| e.to_string())).collect()
 }
@@ -149,6 +158,10 @@ pub fn new_node(open: &mut OpenDoc, kind: NodeKind, parent: Parent, x: f64, y: f
             if kind == NodeKind::Frame && parent_is_page(parent) {
                 s.overflow = Some("clip".into());
             }
+        }
+        NodeKind::Embed => {
+            s.width = size(w.max(1.0));
+            s.height = size(h.max(1.0));
         }
         NodeKind::Svg | NodeKind::Vector => {}
     }
@@ -487,7 +500,8 @@ fn run_cmd(open: &mut OpenDoc, client: ClientId, cmd: &Value) -> CmdResult {
         "pasteSpark" if cmd["replace"].is_array() => {
             let roots = cmd["roots"].as_array().cloned().ok_or("roots required")?;
             let targets = ids(&parse::<Vec<String>>(&cmd["replace"])?)?;
-            let (new_ids, ops) = edit::replace_ops(&mut open.editor.doc, &roots, &targets)?;
+            let (new_ids, mut ops) = edit::replace_ops(&mut open.editor.doc, &roots, &targets)?;
+            ops.extend(clip_keyframes(open, cmd));
             let ops = tx(open, ops)?;
             open.editor.selection = new_ids.clone();
             Ok((json!({"ids": new_ids}), ops))
@@ -502,6 +516,7 @@ fn run_cmd(open: &mut OpenDoc, client: ClientId, cmd: &Value) -> CmdResult {
             if !same_parent || at.is_some() || matches!(parent, Parent::Page(_)) {
                 edit::position_roots(&open.editor.doc, &mut ops, &new_ids, &place, &rects);
             }
+            ops.extend(clip_keyframes(open, cmd));
             let ops = tx(open, ops)?;
             open.editor.selection = new_ids.clone();
             Ok((json!({"ids": new_ids}), ops))

@@ -129,6 +129,18 @@ fn kind_name(k: NodeKind) -> &'static str {
         NodeKind::Text => "Text",
         NodeKind::Svg => "SVG",
         NodeKind::Vector => "Vector",
+        NodeKind::Embed => "Embed",
+    }
+}
+
+fn time_arg(args: &Value) -> R<Option<f64>> {
+    match args.get("time") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_f64()
+            .filter(|t| t.is_finite() && *t >= 0.0)
+            .map(Some)
+            .ok_or_else(|| "`time` must be a non-negative number of milliseconds".into()),
     }
 }
 
@@ -202,7 +214,9 @@ pub async fn call(app: &AppState, session: &str, name: &str, args: &Value) -> R<
         "get_guide" => {
             let topic = req(args, "topic")?;
             tools::guide(topic).map(|g| vec![text(g)]).ok_or_else(|| {
-                format!("no guide `{topic}`; topics: spark-mcp-instructions, image-generation, mobile-status-bar")
+                format!(
+                    "no guide `{topic}`; topics: spark-mcp-instructions, image-generation, mobile-status-bar, animation"
+                )
             })
         }
         "list_resources" => list_resources(app, args),
@@ -228,6 +242,7 @@ pub async fn call(app: &AppState, session: &str, name: &str, args: &Value) -> R<
             ok_json(&d, json!({"id": d.id(), "name": d.editor.doc.name, "type": "file"}))
         }
         "get_screenshot" => screenshot(app, session, args).await,
+        "get_embed_status" => embed_status(app, args).await,
         "write_html" => write_html(app, session, args).await,
         "insert_image" => insert_image(app, session, args).await,
         "get_font_family_info" => font_info(app, args).await,
@@ -298,6 +313,9 @@ fn file_tool(app: &AppState, session: &str, d: &mut OpenDoc, name: &str, args: &
             });
             if let Some(t) = &n.text {
                 info["textContent"] = json!(t);
+            }
+            if let Some(h) = &n.html {
+                info["html"] = json!(h);
             }
             if n.kind == NodeKind::Vector {
                 info["tag"] = json!(n.tag);
@@ -409,6 +427,7 @@ fn file_tool(app: &AppState, session: &str, d: &mut OpenDoc, name: &str, args: &
         "get_tokens" => get_tokens(d, args),
         "create_tokens" => create_tokens(d, args),
         "set_tokens" => set_tokens(d, args),
+        "set_keyframes" => set_keyframes(d, args),
         "set_style_guide" => {
             let text = match (args["text"].as_str(), s(args, "decision")) {
                 (Some(t), None) => t.to_string(),
@@ -597,6 +616,7 @@ fn basic_info(d: &OpenDoc, args: &Value) -> R<Content> {
         "pages": doc.pages.iter().map(|p| json!({"type": if p.divider { "divider" } else { "page" }, "id": p.id, "name": p.name, "icon": p.icon, "isActive": p.id == page})).collect::<Vec<_>>(),
         "fontFamilies": fonts,
         "tokens": {"count": doc.tokens.len(), "themes": theme_names(&doc.tokens), "items": doc.tokens.values().take(200).map(|t| json!({"name": t.name, "value": t.value, "themes": t.themes})).collect::<Vec<_>>()},
+        "keyframes": doc.keyframes.keys().collect::<Vec<_>>(),
         "styleGuide": doc.guide,
     });
     if boards.len() > 100 {
@@ -757,17 +777,58 @@ async fn screenshot(app: &AppState, session: &str, args: &Value) -> R<Content> {
     let doc = doc_for(app, args)?;
     let id = node_id(req(args, "nodeId")?)?;
     let scale = args["scale"].as_f64().unwrap_or(1.0).clamp(1.0, 2.0);
+    let time = time_arg(args)?;
     let (file, head) = {
         let d = doc.lock().unwrap();
         live(&d.editor.doc, id)?;
         (d.id().to_string(), header(&d))
     };
-    let png = app.hub.render(&file, id, scale).await?;
+    let png = app.hub.render(&file, id, scale, time).await?;
     app.hub.agent_activity(session, &file, &[], &[id], false);
     Ok(vec![
         head,
         json!({"type": "image", "data": base64::engine::general_purpose::STANDARD.encode(png), "mimeType": "image/png"}),
     ])
+}
+
+async fn embed_status(app: &AppState, args: &Value) -> R<Content> {
+    let doc = doc_for(app, args)?;
+    let id = node_id(req(args, "nodeId")?)?;
+    let (file, head) = {
+        let d = doc.lock().unwrap();
+        let n = live(&d.editor.doc, id)?;
+        if n.kind != NodeKind::Embed {
+            return Err(format!("{} ({id}) is not an embed layer", n.name));
+        }
+        (d.id().to_string(), header(&d))
+    };
+    let status = app.hub.embed_status(&file, id).await?;
+    Ok(vec![head, text(serde_json::to_string_pretty(&status).unwrap())])
+}
+
+fn set_keyframes(d: &mut OpenDoc, args: &Value) -> R<Content> {
+    let name = req(args, "name")?.to_string();
+    let css = match args.get("css") {
+        Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        _ => return Err("`css` must be a keyframes body string or null".into()),
+    };
+    let existed = d.editor.doc.keyframes.contains_key(&name);
+    write(d, |o| Ok(((), tx(o, vec![Op::SetKeyframes { name: name.clone(), css: css.clone() }])?)))?;
+    match d.editor.doc.keyframes.get(&name).cloned() {
+        Some(body) => {
+            let mut payload = json!({
+                "name": name,
+                "action": if existed { "updated" } else { "created" },
+                "css": body,
+            });
+            if let Some(hint) = spark_core::keyframes::layout_hint(&name, &body) {
+                payload["notes"] = json!([hint]);
+            }
+            ok_json(d, payload)
+        }
+        None => ok_json(d, json!({"name": name, "action": if existed { "removed" } else { "unchanged" }})),
+    }
 }
 
 // ---- fonts ---------------------------------------------------------------------------------------
@@ -1261,6 +1322,7 @@ async fn insert_image(app: &AppState, session: &str, args: &Value) -> R<Content>
 async fn export(app: &AppState, args: &Value) -> R<Content> {
     let doc = doc_for(app, args)?;
     let dir = s(args, "dir").map(std::path::PathBuf::from).unwrap_or_else(crate::export::downloads_dir);
+    let time = time_arg(args)?;
     let jobs: Vec<(NodeId, Value)> = {
         let d = doc.lock().unwrap();
         let ed = &d.editor.doc;
@@ -1296,7 +1358,7 @@ async fn export(app: &AppState, args: &Value) -> R<Content> {
     let mut files = Vec::new();
     for (id, presets) in jobs {
         let presets = crate::export::presets(&presets)?;
-        for path in crate::export::export_presets(Some(&app.hub), &doc, id, &presets, &dir).await? {
+        for path in crate::export::export_presets(Some(&app.hub), &doc, id, &presets, &dir, time).await? {
             files.push(json!({"nodeId": id, "path": path}));
         }
     }

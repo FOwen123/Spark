@@ -11,6 +11,7 @@ pub mod fractional;
 pub mod history;
 pub mod html;
 pub mod id;
+pub mod keyframes;
 pub mod node;
 pub mod store;
 pub mod style;

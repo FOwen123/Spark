@@ -51,6 +51,10 @@ struct Ctx<'d, 'r> {
     ops: Vec<Op>,
     notes: Vec<String>,
     added_assets: std::collections::HashSet<String>,
+    /// Keyframes already queued in this import (name → canonical body).
+    seen_keyframes: std::collections::BTreeMap<String, String>,
+    /// Keyframe names we already emitted a layout-property hint for.
+    hinted_keyframes: std::collections::HashSet<String>,
 }
 
 /// Properties that only change how text looks, so an inline element carrying them can merge into
@@ -193,9 +197,40 @@ impl Ctx<'_, '_> {
         id
     }
 
+    /// Reads `<style>` text only for `@keyframes` / `@-webkit-keyframes`; everything else is
+    /// ignored and reported in `notes`.
+    fn style_block(&mut self, el: ElementRef) {
+        let css: String = el.text().collect();
+        let ex = crate::keyframes::extract_from_css(&css);
+        if ex.ignored_rules {
+            self.notes.push("ignored non-@keyframes rules in <style> (use inline styles on elements)".into());
+        }
+        self.notes.extend(ex.notes);
+        for (name, canonical) in ex.entries {
+            let existing = self.seen_keyframes.get(&name).or_else(|| self.doc.keyframes.get(&name));
+            if let Some(prev) = existing {
+                if *prev == canonical {
+                    continue;
+                }
+                self.notes.push(format!("overwrote existing @keyframes `{name}`"));
+            }
+            if self.hinted_keyframes.insert(name.clone())
+                && let Some(hint) = crate::keyframes::layout_hint(&name, &canonical)
+            {
+                self.notes.push(hint);
+            }
+            self.seen_keyframes.insert(name.clone(), canonical.clone());
+            self.ops.push(Op::SetKeyframes { name, css: Some(canonical) });
+        }
+    }
+
     /// Converts one element. Returns the new node id, or None if it was skipped.
     fn element(&mut self, el: ElementRef, parent: Parent, key: String) -> Option<NodeId> {
         let tag = el.value().name().to_ascii_lowercase();
+        if tag == "style" {
+            self.style_block(el);
+            return None;
+        }
         if SKIP.contains(&tag.as_str()) {
             return None;
         }
@@ -204,6 +239,14 @@ impl Ctx<'_, '_> {
             return self.clone_node(el, parent, key);
         }
         let mut style = self.style_of(el);
+        if tag == "spark-embed" {
+            let id = self.doc.alloc_node();
+            let mut node = Node::new(id, NodeKind::Embed);
+            node.name = name_attr.unwrap_or_else(|| "Embed".into());
+            node.html = Some(el.inner_html());
+            node.style = style;
+            return Some(self.insert(node, parent, key));
+        }
         heading_defaults(&tag, &mut style);
         if matches!(tag.as_str(), "b" | "strong") {
             style.font_weight.get_or_insert(700);
@@ -442,7 +485,21 @@ pub fn import(
         keys_between(before.as_deref(), after.as_deref(), top.len() + usize::from(!loose_text.trim().is_empty()))
     }
     .into_iter();
-    let mut ctx = Ctx { doc, resolve, ops: Vec::new(), notes: Vec::new(), added_assets: Default::default() };
+    let mut ctx = Ctx {
+        doc,
+        resolve,
+        ops: Vec::new(),
+        notes: Vec::new(),
+        added_assets: Default::default(),
+        seen_keyframes: Default::default(),
+        hinted_keyframes: Default::default(),
+    };
+    for el in root.children().filter_map(ElementRef::wrap) {
+        let name = el.value().name();
+        if name.eq_ignore_ascii_case("style") {
+            ctx.style_block(el);
+        }
+    }
     let mut roots = Vec::new();
     if top.is_empty() && !loose_text.trim().is_empty() {
         let mut node = Node::new(ctx.doc.alloc_node(), NodeKind::Text);

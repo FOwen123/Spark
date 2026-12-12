@@ -1,13 +1,26 @@
 //! Code export: HTML with inline styles, JSX with inline styles, and JSX with Tailwind classes.
 //! The output is a direct translation of the compiled CSS, so it renders like the canvas.
 
+use std::collections::BTreeSet;
+
 use crate::{
     color::var_name,
     css::{ParentCtx, camel, compile, split_top},
     doc::{Document, Parent},
     id::NodeId,
+    keyframes,
     node::NodeKind,
 };
+
+/// CSP enforced inside sandboxed embed iframes.
+pub const EMBED_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://esm.sh; style-src 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://unpkg.com; font-src https://fonts.gstatic.com data:; img-src data: blob: https:; media-src data: blob: https:; connect-src https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://esm.sh; worker-src blob:; frame-src 'none'; form-action 'none'; base-uri 'none'";
+
+/// Standalone `srcdoc` HTML wrapper for an exported `embed` iframe.
+pub fn embed_srcdoc(body_html: &str) -> String {
+    format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{EMBED_CSP}\"><style>html,body{{margin:0;padding:0;width:100%;height:100%;overflow:hidden;}}</style></head><body>{body_html}</body></html>"
+    )
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Format {
@@ -177,6 +190,30 @@ impl Gen<'_> {
                     self.line(depth, &format!("</{tag}>"));
                 }
             }
+            NodeKind::Embed => {
+                if !decls.iter().any(|(k, _)| k.starts_with("border")) {
+                    decls.push(("border".into(), "0".into()));
+                }
+                let style = self.style_attr(&decls);
+                let srcdoc = embed_srcdoc(n.html.as_deref().unwrap_or(""));
+                if jsx {
+                    self.line(
+                        depth,
+                        &format!(
+                            "<iframe{id_attr} sandbox=\"allow-scripts\" srcDoc={{{}}}{style} />",
+                            serde_json::to_string(&srcdoc).unwrap()
+                        ),
+                    );
+                } else {
+                    self.line(
+                        depth,
+                        &format!(
+                            "<iframe{id_attr} sandbox=\"allow-scripts\" srcdoc=\"{}\"{style}></iframe>",
+                            esc_html(&srcdoc)
+                        ),
+                    );
+                }
+            }
             NodeKind::Frame | NodeKind::Rect => {
                 let style = self.style_attr(&decls);
                 let kids: Vec<NodeId> = self
@@ -198,11 +235,57 @@ impl Gen<'_> {
     }
 }
 
+fn collect_referenced_keyframes(doc: &Document, ids: &[NodeId]) -> Vec<String> {
+    if doc.keyframes.is_empty() {
+        return Vec::new();
+    }
+    let mut names = BTreeSet::new();
+    let mut stack: Vec<NodeId> = ids.to_vec();
+    while let Some(id) = stack.pop() {
+        let Some(n) = doc.node(id) else { continue };
+        if n.hidden {
+            continue;
+        }
+        let decls = node_css(doc, id);
+        names.extend(keyframes::referenced_names(&decls, &doc.keyframes));
+        stack.extend(doc.children(Parent::Node(id)));
+    }
+    names
+        .into_iter()
+        .filter_map(|name| doc.keyframes.get(&name).and_then(|body| keyframes::to_css_rule(&name, body).ok()))
+        .collect()
+}
+
 /// Code for the given nodes (each with its subtree), one root after another.
 pub fn code(doc: &Document, ids: &[NodeId], opts: &CodeOpts) -> String {
+    let kf_rules = collect_referenced_keyframes(doc, ids);
     let mut g = Gen { doc, opts, out: String::new() };
-    for id in ids {
-        g.node(*id, 0, true);
+    if kf_rules.is_empty() {
+        for id in ids {
+            g.node(*id, 0, true);
+        }
+        return g.out;
+    }
+    let kf_css = kf_rules.join("\n");
+    match opts.format {
+        Format::Html => {
+            g.line(0, "<style>");
+            for line in kf_css.lines() {
+                g.line(0, line);
+            }
+            g.line(0, "</style>");
+            for id in ids {
+                g.node(*id, 0, true);
+            }
+        }
+        Format::Jsx | Format::Tailwind => {
+            g.line(0, "<>");
+            g.line(1, &format!("<style>{{{}}}</style>", serde_json::to_string(&kf_css).unwrap()));
+            for id in ids {
+                g.node(*id, 1, true);
+            }
+            g.line(0, "</>");
+        }
     }
     g.out
 }
@@ -580,5 +663,81 @@ mod tests {
         assert!(copy.style.color.is_some());
         let jsx = code(&doc, &imp.roots, &opts(Format::Jsx));
         assert!(jsx.contains("{\"One\\nTwo lines\"}"), "{jsx}");
+    }
+
+    #[test]
+    fn imports_style_keyframes_and_exports_only_referenced_ones() {
+        let mut doc = Document::new("Anim");
+        let page = doc.pages[0].id;
+        let html = r#"
+            <style>
+                .ignored { color: red; }
+                @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+                @-webkit-keyframes grow { from { width: 10px; } to { width: 20px; } }
+                @keyframes unused { from { opacity: 0; } to { opacity: 1; } }
+            </style>
+            <script>window.evil = 1;</script>
+            <div layer-name="Spinner" style="width:40px;height:40px;animation:spin 1s linear infinite"></div>
+        "#;
+        let imp = import(&mut doc, html, Parent::Page(page), None, &mut |_| ImageSrc::Failed(String::new()));
+        assert!(imp.notes.iter().any(|n| n.contains("non-@keyframes")), "{:?}", imp.notes);
+        assert!(imp.notes.iter().any(|n| n.contains("layout") && n.contains("width")), "{:?}", imp.notes);
+        assert_eq!(imp.roots.len(), 1, "top-level script stays skipped");
+        for op in imp.ops {
+            doc.apply(op).unwrap();
+        }
+        assert!(doc.keyframes.contains_key("spin"));
+        assert!(doc.keyframes.contains_key("grow"));
+        assert!(doc.keyframes.contains_key("unused"));
+
+        // Re-importing same keyframe name with different body overwrites and reports.
+        let imp2 = import(
+            &mut doc,
+            r#"<style>@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(180deg); } }</style><div style="width:10px"></div>"#,
+            Parent::Page(page),
+            None,
+            &mut |_| ImageSrc::Failed(String::new()),
+        );
+        assert!(imp2.notes.iter().any(|n| n.contains("overwrote") && n.contains("spin")), "{:?}", imp2.notes);
+
+        let html_out = code(&doc, &imp.roots, &opts(Format::Html));
+        assert!(html_out.contains("<style>\n@keyframes spin"), "{html_out}");
+        assert!(
+            !html_out.contains("unused") && !html_out.contains("grow"),
+            "only referenced keyframes exported: {html_out}"
+        );
+
+        let jsx_out = code(&doc, &imp.roots, &opts(Format::Jsx));
+        assert!(jsx_out.starts_with("<>\n  <style>{\"@keyframes spin"), "{jsx_out}");
+        let tw_out = code(&doc, &imp.roots, &opts(Format::Tailwind));
+        assert!(tw_out.starts_with("<>\n  <style>{\"@keyframes spin"), "{tw_out}");
+    }
+
+    #[test]
+    fn imports_and_exports_spark_embed_verbatim() {
+        let mut doc = Document::new("Emb");
+        let page = doc.pages[0].id;
+        let html = r#"
+            <script>outerSkipped()</script>
+            <spark-embed layer-name="Demo" style="width:300px;height:200px"><style>.b{color:red}</style><div class="b">Hi</div><script>if (1 < 2 && 3 > 1) console.log("ok");</script></spark-embed>
+        "#;
+        let imp = import(&mut doc, html, Parent::Page(page), None, &mut |_| ImageSrc::Failed(String::new()));
+        assert_eq!(imp.roots.len(), 1);
+        assert!(doc.keyframes.is_empty(), "styles inside spark-embed stay inside the embed");
+        for op in imp.ops {
+            doc.apply(op).unwrap();
+        }
+        let emb = doc.node(imp.roots[0]).unwrap();
+        assert_eq!(emb.kind, NodeKind::Embed);
+        assert_eq!(emb.name, "Demo");
+        let inner = emb.html.as_deref().unwrap();
+        assert!(inner.contains("<script>if (1 < 2 && 3 > 1) console.log(\"ok\");</script>"), "{inner}");
+        assert!(inner.contains("<style>.b{color:red}</style>"), "{inner}");
+
+        let html_out = code(&doc, &imp.roots, &opts(Format::Html));
+        assert!(html_out.contains("<iframe sandbox=\"allow-scripts\" srcdoc=\""), "{html_out}");
+        assert!(html_out.contains("Content-Security-Policy"), "{html_out}");
+        let jsx_out = code(&doc, &imp.roots, &opts(Format::Jsx));
+        assert!(jsx_out.contains("<iframe sandbox=\"allow-scripts\" srcDoc={\""), "{jsx_out}");
     }
 }

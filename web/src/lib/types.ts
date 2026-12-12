@@ -1,4 +1,4 @@
-export type NodeKind = "frame" | "rect" | "text" | "svg" | "vector";
+export type NodeKind = "frame" | "rect" | "text" | "svg" | "vector" | "embed";
 
 export type Fill =
   | { type: "solid"; color: string; hidden?: boolean }
@@ -65,6 +65,8 @@ export type NodeView = {
   hidden?: boolean;
   locked?: boolean;
   text?: string;
+  /** HTML body for an embed layer (rendered inside a sandboxed iframe). */
+  html?: string;
   tag?: string;
   attrs?: Record<string, string>;
   /** Token theme for this layer and its contents. */
@@ -88,6 +90,8 @@ export type Snapshot = {
   nodes: Record<string, NodeView>;
   rects?: Record<string, [number, number, number, number]>;
   tokens: Token[];
+  /** Document-level CSS @keyframes: name -> canonical body. */
+  keyframes?: Record<string, string>;
   /** The file's style guide (markdown). */
   guide: string;
   page: string | null;
